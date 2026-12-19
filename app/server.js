@@ -8,7 +8,7 @@ const { maakVerzamelaar, STAP } = require('./verzamelen');
 const { maakDemo } = require('./demo');
 const { maakToegang, SESSIEDUUR } = require('./toegang');
 
-const VERSIE = '0.1.0';
+const VERSIE = '0.1.1';
 const POORT = Number(process.env.PULSE_PORT || 5650);
 const DATA = process.env.PULSE_DATA || '/data';
 const DEMO = process.env.PULSE_DEMO === '1';
