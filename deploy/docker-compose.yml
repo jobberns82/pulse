@@ -1,0 +1,14 @@
+# Pulse voor glassOS. Alleen lezen: Pulse verandert niets aan de server of de containers.
+name: pulse
+services:
+  pulse:
+    image: ghcr.io/jobberns82/pulse:latest
+    container_name: pulse
+    restart: unless-stopped
+    network_mode: host          # het echte netwerkverkeer van de server; de pagina staat op poort 5650
+    environment:
+      TZ: Europe/Amsterdam
+    volumes:
+      - ${APPDATA}/pulse:/data                          # account en geschiedenis
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # verbruik per container
+      - /:/host:ro,rslave                               # bezetting van de schijven

@@ -1,0 +1,89 @@
+# Bouwt het image van Pulse, test het, zet het op ghcr.io/jobberns82/pulse en maakt de release.
+name: Pulse bouwen
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md', 'CLAUDE.md']
+  workflow_dispatch:
+  schedule:
+    - cron: '41 3 1 * *'   # elke 1e van de maand: onderhoudsbouw
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  bouwen:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/jobberns82/pulse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Versie lezen en controleren
+        id: v
+        run: |
+          v=$(tr -d ' \n' < VERSIE)
+          echo "versie=$v" >> "$GITHUB_OUTPUT"
+          echo "datum=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+          grep -q "const VERSIE = '$v'" app/server.js
+          test "$(grep -o '?v=[0-9.]*' app/public/index.html | sort -u)" = "?v=$v"
+          grep -q "^## $v " CHANGELOG.md
+      - name: Testen
+        run: node --test test/*.test.js
+      - uses: docker/setup-buildx-action@v3
+      - name: Bouwen (lokaal, om te testen)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          pull: true
+          build-args: BOUWDATUM=${{ steps.v.outputs.datum }}
+          tags: pulse:test
+      - name: Echte meting in het image
+        run: |
+          set -e
+          mkdir -p /tmp/pd
+          docker run -d --name pulse --network host -v /tmp/pd:/data -v /var/run/docker.sock:/var/run/docker.sock:ro -v /:/host:ro,rslave pulse:test
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:5650/logo.svg >/dev/null && break; sleep 1; done
+          code=$(docker logs pulse | sed -n 's/.*Registratiecode: \([0-9-]*\).*/\1/p')
+          curl -sf -c /tmp/k -H 'Origin: http://127.0.0.1:5650' -H 'Content-Type: application/json' \
+            -d "{\"gebruiker\":\"test\",\"wachtwoord\":\"testtest1\",\"code\":\"$code\"}" http://127.0.0.1:5650/api/registreren
+          sleep 5
+          curl -s -b /tmp/k -N --max-time 4 http://127.0.0.1:5650/api/live | head -c 4000 > /tmp/live.txt || true
+          head -c 1500 /tmp/live.txt; echo
+          grep -q '"naam":"pulse","status":"actief"' /tmp/live.txt
+          grep -q '"titel":"Systeem"' /tmp/live.txt
+          echo "TEST OK"
+      - name: Log bij een fout
+        if: failure()
+        run: docker logs pulse || true
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publiceren
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          pull: true
+          platforms: linux/amd64
+          build-args: BOUWDATUM=${{ steps.v.outputs.datum }}
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ steps.v.outputs.versie }}
+      - name: Release aanmaken (met de wijzigingen uit CHANGELOG.md)
+        if: github.event_name != 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSIE: ${{ steps.v.outputs.versie }}
+        run: |
+          if gh release view "v$VERSIE" >/dev/null 2>&1; then echo "Release v$VERSIE bestaat al"; exit 0; fi
+          awk -v v="$VERSIE" '/^## /{ if (bezig) exit; if (index($0, "## " v " ") == 1) { bezig=1; next } } bezig' CHANGELOG.md > /tmp/notes.md
+          printf '\n\nImage: `ghcr.io/jobberns82/pulse:%s`\n' "$VERSIE" >> /tmp/notes.md
+          gh release create "v$VERSIE" --target "$GITHUB_SHA" --title "Pulse $VERSIE" --notes-file /tmp/notes.md
